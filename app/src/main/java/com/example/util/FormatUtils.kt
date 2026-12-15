@@ -119,8 +119,41 @@ object FormatUtils {
 
     fun guessMimeType(fileName: String): String {
         val ext = fileName.substringAfterLast('.', "").lowercase(Locale.US)
-        if (ext == "m3u8") return "application/vnd.apple.mpegurl"
-        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+        if (ext.isBlank()) return "application/octet-stream"
+        val explicit = when (ext) {
+            "apk" -> "application/vnd.android.package-archive"
+            "m3u8" -> "application/vnd.apple.mpegurl"
+            "mp4", "m4v" -> "video/mp4"
+            "mkv" -> "video/x-matroska"
+            "webm" -> "video/webm"
+            "avi" -> "video/x-msvideo"
+            "mov" -> "video/quicktime"
+            "ts", "m2ts" -> "video/mp2t"
+            "flv" -> "video/x-flv"
+            "3gp" -> "video/3gpp"
+            "wmv" -> "video/x-ms-wmv"
+            "mp3" -> "audio/mpeg"
+            "m4a" -> "audio/mp4"
+            "aac" -> "audio/aac"
+            "ogg" -> "audio/ogg"
+            "opus" -> "audio/opus"
+            "flac" -> "audio/flac"
+            "wav" -> "audio/wav"
+            "pdf" -> "application/pdf"
+            "zip" -> "application/zip"
+            "rar" -> "application/vnd.rar"
+            "7z" -> "application/x-7z-compressed"
+            "epub" -> "application/epub+zip"
+            "jpg", "jpeg" -> "image/jpeg"
+            "png" -> "image/png"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            "txt", "log", "srt", "ass", "vtt" -> "text/plain"
+            else -> null
+        }
+        return explicit
+            ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+            ?: "application/octet-stream"
     }
 
     fun isDownloadableUrl(text: String): Boolean {
@@ -131,35 +164,49 @@ object FormatUtils {
     }
 
     /**
-     * Expands ADM-style wildcard numeric patterns such as:
-     * https://example.com/archive_[01-05].zip -> 5 URLs
+     * Extracts all separate downloadable URLs (http, https, magnet) from arbitrary clipboard/batch text,
+     * handling newline-separated lists, space/comma-separated links, mixed text, and ADM wildcard ranges [01-10].
      */
-    fun expandBatchUrls(rawInput: String): List<String> {
-        val lines = rawInput.lines().map { it.trim() }.filter { it.isNotBlank() }
+    fun extractUrlsFromText(rawInput: String): List<String> {
+        if (rawInput.isBlank()) return emptyList()
         val result = mutableListOf<String>()
         val rangeRegex = Regex("\\[(\\d+)-(\\d+)]")
-        for (line in lines) {
-            val match = rangeRegex.find(line)
-            if (match != null) {
-                val startStr = match.groupValues[1]
-                val endStr = match.groupValues[2]
+        val urlTokenRegex = Regex("(?:https?://|magnet:\\?)[^\\s\"'<>]+", RegexOption.IGNORE_CASE)
+
+        for (match in urlTokenRegex.findAll(rawInput)) {
+            var token = match.value.trim()
+            if (!token.startsWith("magnet:?", ignoreCase = true)) {
+                token = token.trimEnd('.', ',', ';', ':', '!', '?', ')', ']', '}', '"', '\'')
+            }
+            if (token.isBlank()) continue
+
+            val rangeMatch = rangeRegex.find(token)
+            if (rangeMatch != null) {
+                val startStr = rangeMatch.groupValues[1]
+                val endStr = rangeMatch.groupValues[2]
                 val start = startStr.toIntOrNull()
                 val end = endStr.toIntOrNull()
                 if (start != null && end != null && end >= start && (end - start) <= 200) {
                     val padLen = if (startStr.startsWith("0")) startStr.length else 0
                     for (n in start..end) {
                         val formatted = if (padLen > 0) n.toString().padStart(padLen, '0') else n.toString()
-                        result += line.replaceRange(match.range, formatted)
+                        result += token.replaceRange(rangeMatch.range, formatted)
                     }
                     continue
                 }
             }
-            if (isDownloadableUrl(line)) {
-                result += line
+
+            if (isDownloadableUrl(token)) {
+                result += token
             }
         }
         return result.distinct()
     }
+
+    /**
+     * Expands ADM-style wildcard numeric patterns and extracts all separate URLs.
+     */
+    fun expandBatchUrls(rawInput: String): List<String> = extractUrlsFromText(rawInput)
 
     fun computeFileHashes(file: File): Pair<String, String> {
         if (!file.exists() || !file.isFile) return "" to ""

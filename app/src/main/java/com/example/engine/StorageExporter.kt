@@ -1,12 +1,17 @@
 package com.example.engine
 
+import android.Manifest
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.provider.Settings
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.documentfile.provider.DocumentFile
 import com.example.data.local.VdmSettings
@@ -16,13 +21,60 @@ import java.io.FileInputStream
 
 object StorageExporter {
 
+    fun hasAllFilesAccess(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    fun openAllFilesAccessSettings(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val appIntent = Intent(
+                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                Uri.parse("package:${context.packageName}")
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val fallbackIntent = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { context.startActivity(appIntent); true }
+                .getOrElse { runCatching { context.startActivity(fallbackIntent); true }.getOrDefault(false) }
+        } else {
+            val detailsIntent = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:${context.packageName}")
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { context.startActivity(detailsIntent); true }.getOrDefault(false)
+        }
+    }
+
+    fun getPublicVdmRootDir(): File {
+        return File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+            "VDM"
+        )
+    }
+
     fun resolveWorkspaceFile(context: Context, folderName: String, fileName: String): File {
-        val root = context.getExternalFilesDir(null) ?: context.filesDir
-        val dir = File(File(root, "VDM"), FormatUtils.sanitizeFileName(folderName).ifBlank { "Other" })
-        if (!dir.exists()) dir.mkdirs()
+        val safeFolder = FormatUtils.sanitizeFileName(folderName).ifBlank { "Other" }
+        val baseDir = if (hasAllFilesAccess(context)) {
+            File(getPublicVdmRootDir(), safeFolder)
+        } else {
+            val root = context.getExternalFilesDir(null) ?: context.filesDir
+            File(File(root, "VDM"), safeFolder)
+        }
+        if (!baseDir.exists()) baseDir.mkdirs()
 
         val safeName = FormatUtils.sanitizeFileName(fileName)
-        var candidate = File(dir, safeName)
+        var candidate = File(baseDir, safeName)
         if (!candidate.exists()) return candidate
 
         val dotIdx = safeName.lastIndexOf('.')
@@ -30,15 +82,17 @@ object StorageExporter {
         val ext = if (dotIdx > 0) safeName.substring(dotIdx) else ""
         var counter = 1
         while (candidate.exists() && counter < 500) {
-            candidate = File(dir, "$base ($counter)$ext")
+            candidate = File(baseDir, "$base ($counter)$ext")
             counter++
         }
         return candidate
     }
 
     /**
-     * Exports a completed workspace file to either the user's chosen SAF SD Card/folder
-     * or public Downloads/VDM/<folderName> via zero-permission MediaStore (API 29+).
+     * Finalizes a completed file:
+     * - If custom SAF Tree URI is configured, copies into SAF storage.
+     * - If All Files Access is granted and the file is already directly in public Downloads/VDM, indexes it via MediaScanner.
+     * - Otherwise exports into public Downloads/VDM/<folderName> via MediaStore (API 29+).
      */
     fun exportCompletedFile(
         context: Context,
@@ -65,7 +119,21 @@ object StorageExporter {
             if (exported.isNotBlank()) return exported
         }
 
-        // 2. Public Downloads/VDM/<Category> via MediaStore (API 29+, zero permission required)
+        // 2. Already saved directly in public Downloads/VDM via MANAGE_EXTERNAL_STORAGE
+        val publicRootPath = getPublicVdmRootDir().absolutePath
+        if (sourceFile.absolutePath.startsWith(publicRootPath)) {
+            runCatching {
+                MediaScannerConnection.scanFile(
+                    context,
+                    arrayOf(sourceFile.absolutePath),
+                    arrayOf(mimeType),
+                    null
+                )
+            }
+            return ""
+        }
+
+        // 3. Fallback: export into public Downloads/VDM/<Category> via MediaStore (API 29+)
         if (settings.exportToPublicDownloads && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             return runCatching {
                 val safeFolder = FormatUtils.sanitizeFileName(folderName).ifBlank { "Other" }
@@ -92,33 +160,173 @@ object StorageExporter {
         return ""
     }
 
+    /**
+     * Permanently deletes the downloaded file from device storage (direct file path, MediaStore/SAF exported URI,
+     * and any matching copy in public Downloads/VDM when MANAGE_EXTERNAL_STORAGE is granted).
+     */
+    fun deleteDownloadedFiles(
+        context: Context,
+        localPath: String,
+        exportedUri: String,
+        folderName: String,
+        fileName: String
+    ): Boolean {
+        var deletedAny = false
+
+        // 1. Delete primary file on disk
+        if (localPath.isNotBlank()) {
+            val file = File(localPath)
+            if (file.exists()) {
+                val deleted = runCatching { file.delete() }.getOrDefault(false)
+                if (deleted) {
+                    deletedAny = true
+                    runCatching {
+                        MediaScannerConnection.scanFile(context, arrayOf(file.absolutePath), null, null)
+                    }
+                }
+            }
+        }
+
+        // 2. Delete exported MediaStore / SAF DocumentFile URI if present
+        if (exportedUri.isNotBlank()) {
+            runCatching {
+                val uri = Uri.parse(exportedUri)
+                val docDeleted = DocumentFile.fromSingleUri(context, uri)?.delete() == true
+                val resolverDeleted = if (!docDeleted) {
+                    context.contentResolver.delete(uri, null, null) > 0
+                } else {
+                    true
+                }
+                if (docDeleted || resolverDeleted) deletedAny = true
+            }
+        }
+
+        // 3. Delete any matching copy in public Downloads/VDM/<folder>/<fileName> using All Files Access
+        if (hasAllFilesAccess(context) && fileName.isNotBlank()) {
+            val safeFolder = FormatUtils.sanitizeFileName(folderName).ifBlank { "Other" }
+            val publicFile = File(File(getPublicVdmRootDir(), safeFolder), fileName)
+            if (publicFile.exists()) {
+                val deleted = runCatching { publicFile.delete() }.getOrDefault(false)
+                if (deleted) {
+                    deletedAny = true
+                    runCatching {
+                        MediaScannerConnection.scanFile(context, arrayOf(publicFile.absolutePath), null, null)
+                    }
+                }
+            }
+        }
+
+        return deletedAny
+    }
+
     fun getShareableUri(context: Context, localPath: String, exportedUri: String): Uri? {
+        if (localPath.isNotBlank()) {
+            val file = File(localPath)
+            if (file.exists()) {
+                val providerUri = runCatching {
+                    FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                }.getOrNull()
+                if (providerUri != null) return providerUri
+            }
+        }
         if (exportedUri.isNotBlank()) {
             return runCatching { Uri.parse(exportedUri) }.getOrNull()
         }
-        val file = File(localPath)
-        if (!file.exists()) return null
-        return runCatching {
-            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-        }.getOrNull()
+        return null
     }
 
-    fun openFileExternally(context: Context, localPath: String, exportedUri: String, mimeType: String): Boolean {
-        val uri = getShareableUri(context, localPath, exportedUri) ?: return false
-        val safeMime = if (mimeType == "application/vnd.android.package-archive") {
-            // Creator Program policy compliant: do not trigger direct package install; open generically
-            "application/octet-stream"
-        } else {
-            mimeType.ifBlank { "*/*" }
+    enum class OpenResult {
+        OPENED,
+        NEEDS_INSTALL_PERMISSION,
+        FAILED
+    }
+
+    fun isApkPackageFile(fileName: String, mimeType: String): Boolean {
+        return mimeType.equals("application/vnd.android.package-archive", ignoreCase = true) ||
+            fileName.endsWith(".apk", ignoreCase = true)
+    }
+
+    private fun resolveOpenMimeType(fileName: String, rawMimeType: String): String {
+        val cleaned = rawMimeType.substringBefore(';').trim()
+        val isGeneric = cleaned.isBlank() ||
+            cleaned == "*/*" ||
+            cleaned.equals("application/octet-stream", ignoreCase = true) ||
+            cleaned.equals("binary/octet-stream", ignoreCase = true)
+        if (!isGeneric) return cleaned
+        val guessed = FormatUtils.guessMimeType(fileName)
+        return if (guessed.equals("application/octet-stream", ignoreCase = true)) "*/*" else guessed
+    }
+
+    fun openFileExternally(
+        context: Context,
+        localPath: String,
+        exportedUri: String,
+        mimeType: String,
+        displayFileName: String = ""
+    ): OpenResult {
+        val effectiveName = displayFileName.ifBlank { File(localPath).name }
+        val resolvedMime = resolveOpenMimeType(effectiveName, mimeType)
+
+        if (isApkPackageFile(effectiveName, resolvedMime)) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                !context.packageManager.canRequestPackageInstalls()
+            ) {
+                val settingsIntent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${context.packageName}")
+                ).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                runCatching { context.startActivity(settingsIntent) }
+                return OpenResult.NEEDS_INSTALL_PERMISSION
+            }
+
+            val apkUri = getShareableUri(context, localPath, exportedUri) ?: return OpenResult.FAILED
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(apkUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            return if (runCatching { context.startActivity(installIntent); true }.getOrDefault(false)) {
+                OpenResult.OPENED
+            } else {
+                OpenResult.FAILED
+            }
         }
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, safeMime)
+
+        val uri = getShareableUri(context, localPath, exportedUri) ?: return OpenResult.FAILED
+
+        // 1. Launch directly with exact MIME type so default apps (video player, music player, PDF viewer, etc.) open immediately
+        val directIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, resolvedMime)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        return runCatching {
-            context.startActivity(Intent.createChooser(intent, "Open with"))
-            true
-        }.getOrDefault(false)
+        if (runCatching { context.startActivity(directIntent); true }.getOrDefault(false)) {
+            return OpenResult.OPENED
+        }
+
+        // 2. Fallback to broad category MIME (e.g., video/* for .mkv or audio/* for .flac) if no app matched the exact subtype
+        val slashIdx = resolvedMime.indexOf('/')
+        if (slashIdx > 0 && !resolvedMime.endsWith("/*")) {
+            val broadMime = "${resolvedMime.substring(0, slashIdx)}/*"
+            val broadIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, broadMime)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (runCatching { context.startActivity(broadIntent); true }.getOrDefault(false)) {
+                return OpenResult.OPENED
+            }
+        }
+
+        // 3. Final fallback with generic chooser
+        val fallbackIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "*/*")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return if (runCatching { context.startActivity(Intent.createChooser(fallbackIntent, "Open with")); true }.getOrDefault(false)) {
+            OpenResult.OPENED
+        } else {
+            OpenResult.FAILED
+        }
     }
 
     fun shareFile(context: Context, localPath: String, exportedUri: String, mimeType: String): Boolean {

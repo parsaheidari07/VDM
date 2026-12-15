@@ -24,6 +24,7 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DriveFileRenameOutline
 import androidx.compose.material.icons.outlined.Fingerprint
+import androidx.compose.material.icons.outlined.InstallMobile
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Pause
@@ -236,12 +237,25 @@ fun FileInspectorScreen(
                                     Text(if (running) "Pause" else "Resume")
                                 }
                             } else {
+                                val isApk = StorageExporter.isApkPackageFile(currentTask.fileName, currentTask.mimeType)
                                 Button(
                                     onClick = {
-                                        val ok = StorageExporter.openFileExternally(
-                                            context, currentTask.localFilePath, currentTask.exportedUri, currentTask.mimeType
-                                        )
-                                        if (!ok) viewModel.postMessage("No viewer app available for ${currentTask.mimeType}")
+                                        when (
+                                            StorageExporter.openFileExternally(
+                                                context, currentTask.localFilePath, currentTask.exportedUri, currentTask.mimeType
+                                            )
+                                        ) {
+                                            StorageExporter.OpenResult.OPENED -> Unit
+                                            StorageExporter.OpenResult.NEEDS_INSTALL_PERMISSION -> {
+                                                viewModel.postMessage("Allow 'Install unknown apps' for VDM, then tap Install again")
+                                            }
+                                            StorageExporter.OpenResult.FAILED -> {
+                                                viewModel.postMessage(
+                                                    if (isApk) "Unable to launch Package Installer for this APK"
+                                                    else "No viewer app available for ${currentTask.mimeType}"
+                                                )
+                                            }
+                                        }
                                     },
                                     colors = ButtonDefaults.buttonColors(containerColor = PureWhite, contentColor = AmoledBlack),
                                     shape = RoundedCornerShape(10.dp),
@@ -250,9 +264,13 @@ fun FileInspectorScreen(
                                         .height(44.dp)
                                         .testTag("inspector_open_file_button")
                                 ) {
-                                    Icon(Icons.Outlined.OpenInNew, null, modifier = Modifier.size(18.dp))
+                                    Icon(
+                                        if (isApk) Icons.Outlined.InstallMobile else Icons.Outlined.OpenInNew,
+                                        null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Open")
+                                    Text(if (isApk) "Install" else "Open")
                                 }
                                 OutlinedButton(
                                     onClick = {

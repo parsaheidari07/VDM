@@ -45,4 +45,22 @@ class ExampleRobolectricTest {
         assertEquals("Sample.iso", parsed?.name)
         assertTrue(parsed?.webSeeds?.contains("https://mirror.example.com/Sample.iso") == true)
     }
+
+    @Test
+    fun `multi-link clipboard extractor separates multiple urls from mixed text`() {
+        val copied = """
+            Part 1: https://cdn.example.com/video1.mp4,
+            Part 2: https://cdn.example.com/video2.mp4 https://cdn.example.com/archive.zip.
+            Duplicate: https://cdn.example.com/video1.mp4
+        """.trimIndent()
+        val extracted = FormatUtils.extractUrlsFromText(copied)
+        assertEquals(
+            listOf(
+                "https://cdn.example.com/video1.mp4",
+                "https://cdn.example.com/video2.mp4",
+                "https://cdn.example.com/archive.zip"
+            ),
+            extracted
+        )
+    }
 }

@@ -155,9 +155,9 @@ class VdmViewModel(
     private val _pendingDraft = MutableStateFlow<PendingDownloadDraft?>(null)
     val pendingDraft: StateFlow<PendingDownloadDraft?> = _pendingDraft.asStateFlow()
 
-    private val _clipboardBannerUrl = MutableStateFlow<String?>(null)
-    val clipboardBannerUrl: StateFlow<String?> = _clipboardBannerUrl.asStateFlow()
-    private var dismissedClipboardUrl: String? = null
+    private val _clipboardBannerUrls = MutableStateFlow<List<String>>(emptyList())
+    val clipboardBannerUrls: StateFlow<List<String>> = _clipboardBannerUrls.asStateFlow()
+    private var dismissedClipboardSignature: String? = null
 
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
@@ -202,17 +202,41 @@ class VdmViewModel(
     }
 
     // --- Clipboard & Draft ---
-    fun offerClipboardUrl(raw: String) {
+    fun offerClipboardText(raw: String) {
         if (!settings.value.clipboardAutoDetect) return
-        val trimmed = raw.trim()
-        if (FormatUtils.isDownloadableUrl(trimmed) && trimmed != dismissedClipboardUrl) {
-            _clipboardBannerUrl.value = trimmed
+        val extracted = FormatUtils.extractUrlsFromText(raw)
+        if (extracted.isEmpty()) return
+        val signature = extracted.joinToString("\n")
+        if (signature != dismissedClipboardSignature) {
+            _clipboardBannerUrls.value = extracted
         }
     }
 
     fun dismissClipboardBanner() {
-        dismissedClipboardUrl = _clipboardBannerUrl.value
-        _clipboardBannerUrl.value = null
+        val current = _clipboardBannerUrls.value
+        if (current.isNotEmpty()) {
+            dismissedClipboardSignature = current.joinToString("\n")
+        }
+        _clipboardBannerUrls.value = emptyList()
+    }
+
+    fun enqueueAllClipboardUrls(startImmediately: Boolean = true, scheduled: Boolean = false) {
+        val urls = _clipboardBannerUrls.value
+        if (urls.isEmpty()) return
+        val httpUrls = mutableListOf<String>()
+        urls.forEach { link ->
+            if (link.startsWith("magnet:?", ignoreCase = true)) {
+                TorrentParser.parseMagnetUri(link)?.webSeeds?.forEach { seed ->
+                    httpUrls += seed
+                }
+            } else {
+                httpUrls += link
+            }
+        }
+        if (httpUrls.isNotEmpty()) {
+            enqueueBatchUrls(httpUrls.distinct(), startImmediately = startImmediately, scheduled = scheduled)
+        }
+        dismissClipboardBanner()
     }
 
     fun openAddSheetWithDraft(draft: PendingDownloadDraft) {

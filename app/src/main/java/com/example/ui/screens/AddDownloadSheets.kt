@@ -189,8 +189,8 @@ fun AddDownloadSheet(
             OutlinedTextField(
                 value = url,
                 onValueChange = { url = it },
-                label = { Text("Download URL (HTTP / HTTPS / M3U8 / Magnet)") },
-                singleLine = true,
+                label = { Text("Download URL(s) (HTTP / HTTPS / M3U8 / Magnet)") },
+                maxLines = 4,
                 trailingIcon = {
                     TextButton(onClick = { triggerProbe(url) }) {
                         Text("PROBE", style = MonoMetricSmall, color = PureWhite)
@@ -202,6 +202,27 @@ fun AddDownloadSheet(
                     .fillMaxWidth()
                     .testTag("add_url_input")
             )
+
+            val pastedUrls = remember(url) { FormatUtils.extractUrlsFromText(url) }
+            if (pastedUrls.size > 1) {
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(AmoledBlack)
+                        .border(1.dp, PureWhite, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        "${pastedUrls.size} separate links detected — will queue one by one",
+                        style = MonoMetricSmall,
+                        color = PureWhite
+                    )
+                }
+            }
 
             // Live Probe Telemetry Strip
             probeResult?.let { pr ->
@@ -385,9 +406,27 @@ fun AddDownloadSheet(
 
             Spacer(Modifier.height(18.dp))
 
-            val canSubmit = url.trim().startsWith("http://", true) || url.trim().startsWith("https://", true)
+            val canSubmit = pastedUrls.isNotEmpty()
             fun submit(startNow: Boolean) {
-                val cleanUrl = url.trim()
+                if (pastedUrls.size > 1) {
+                    val httpLinks = pastedUrls.filterNot { it.startsWith("magnet:?", ignoreCase = true) }
+                    if (httpLinks.isNotEmpty()) {
+                        viewModel.enqueueBatchUrls(
+                            urls = httpLinks,
+                            startImmediately = startNow && !scheduled,
+                            scheduled = scheduled
+                        )
+                    }
+                    onDismiss()
+                    return
+                }
+
+                val cleanUrl = pastedUrls.firstOrNull() ?: url.trim()
+                if (cleanUrl.startsWith("magnet:?", ignoreCase = true)) {
+                    onDismiss()
+                    onOpenTorrentWithMagnet(cleanUrl)
+                    return
+                }
                 val resolvedName = fileName.ifBlank {
                     probeResult?.fileName ?: FormatUtils.inferFileNameFromUrl(cleanUrl)
                 }
@@ -430,7 +469,7 @@ fun AddDownloadSheet(
                         .height(48.dp)
                         .testTag("add_paused_button")
                 ) {
-                    Text("Add Paused")
+                    Text(if (pastedUrls.size > 1) "Add ${pastedUrls.size} Paused" else "Add Paused")
                 }
                 Button(
                     onClick = { submit(startNow = true) },
@@ -442,7 +481,14 @@ fun AddDownloadSheet(
                         .height(48.dp)
                         .testTag("start_download_button")
                 ) {
-                    Text(if (scheduled) "Schedule" else "Download")
+                    Text(
+                        when {
+                            pastedUrls.size > 1 && scheduled -> "Schedule ${pastedUrls.size}"
+                            pastedUrls.size > 1 -> "Add All (${pastedUrls.size})"
+                            scheduled -> "Schedule"
+                            else -> "Download"
+                        }
+                    )
                 }
             }
             Spacer(Modifier.height(24.dp))
@@ -454,10 +500,11 @@ fun AddDownloadSheet(
 @Composable
 fun BatchImportSheet(
     viewModel: VdmViewModel,
+    initialText: String = "",
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    var rawText by remember { mutableStateOf("") }
+    var rawText by remember(initialText) { mutableStateOf(initialText) }
     var scheduled by remember { mutableStateOf(false) }
 
     val txtPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->

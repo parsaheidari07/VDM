@@ -45,6 +45,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,11 +57,16 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.documentfile.provider.DocumentFile
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.SmartSortRuleEntity
 import com.example.data.local.UserAgentPresets
+import com.example.engine.StorageExporter
 import com.example.ui.VdmViewModel
 import com.example.ui.components.MonochromeHairlineCard
+import com.example.ui.components.MonochromePillTag
 import com.example.ui.components.SectionHeaderLabel
 import com.example.ui.theme.AmoledBlack
 import com.example.ui.theme.HairlineBorder
@@ -78,8 +84,20 @@ fun SettingsScreen(
     viewModel: VdmViewModel
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val smartRules by viewModel.smartSortRules.collectAsStateWithLifecycle()
+
+    var hasAllFilesAccess by remember { mutableStateOf(StorageExporter.hasAllFilesAccess(context)) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasAllFilesAccess = StorageExporter.hasAllFilesAccess(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     var showRuleDialog by remember { mutableStateOf(false) }
     var showProxyDialog by remember { mutableStateOf(false) }
@@ -235,14 +253,51 @@ fun SettingsScreen(
                 }
             }
 
-            // 3. Storage & SD Card (SAF)
+            // 3. Storage, All Files Access & SD Card (SAF)
             item {
-                SectionHeaderLabel("Storage & SD Card (SAF)")
+                SectionHeaderLabel("Storage & All Files Access")
                 MonochromeHairlineCard {
                     Column(
                         modifier = Modifier.padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text("Manage All Files", style = MaterialTheme.typography.titleSmall, color = PureWhite)
+                                    MonochromePillTag(
+                                        text = if (hasAllFilesAccess) "GRANTED" else "OFF",
+                                        inverted = hasAllFilesAccess
+                                    )
+                                }
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    "Required to delete downloaded files directly from inside VDM and write straight to Downloads/VDM.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = InkMuted
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { StorageExporter.openAllFilesAccessSettings(context) },
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = if (hasAllFilesAccess) AmoledBlack else PureWhite,
+                                    contentColor = if (hasAllFilesAccess) PureWhite else AmoledBlack
+                                ),
+                                border = BorderStroke(1.dp, if (hasAllFilesAccess) StrongBorder else PureWhite),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.testTag("settings_all_files_button")
+                            ) {
+                                Text(if (hasAllFilesAccess) "Manage" else "Allow")
+                            }
+                        }
+                        HorizontalDivider(color = HairlineBorder)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,

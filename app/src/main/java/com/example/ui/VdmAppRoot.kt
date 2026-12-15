@@ -100,6 +100,7 @@ fun VdmAppRoot(
     var currentTab by rememberSaveable { mutableStateOf(VdmDestination.DOWNLOADS) }
     var inspectedTaskId by rememberSaveable { mutableStateOf<Long?>(null) }
     var showBatchSheet by remember { mutableStateOf(false) }
+    var batchSeedText by remember { mutableStateOf("") }
     var showTorrentSheet by remember { mutableStateOf(false) }
     var torrentMagnetSeed by remember { mutableStateOf("") }
 
@@ -207,7 +208,10 @@ fun VdmAppRoot(
                                             DownloadsScreen(
                                                 viewModel = viewModel,
                                                 onOpenInspector = { inspectedTaskId = it },
-                                                onOpenBatchSheet = { showBatchSheet = true },
+                                                onOpenBatchSheet = { seed ->
+                                                    batchSeedText = seed
+                                                    showBatchSheet = true
+                                                },
                                                 onOpenTorrentSheet = {
                                                     torrentMagnetSeed = ""
                                                     showTorrentSheet = true
@@ -302,7 +306,10 @@ fun VdmAppRoot(
                             VdmDestination.DOWNLOADS -> DownloadsScreen(
                                 viewModel = viewModel,
                                 onOpenInspector = { inspectedTaskId = it },
-                                onOpenBatchSheet = { showBatchSheet = true },
+                                onOpenBatchSheet = { seed ->
+                                    batchSeedText = seed
+                                    showBatchSheet = true
+                                },
                                 onOpenTorrentSheet = {
                                     torrentMagnetSeed = ""
                                     showTorrentSheet = true
@@ -335,7 +342,11 @@ fun VdmAppRoot(
     if (showBatchSheet) {
         BatchImportSheet(
             viewModel = viewModel,
-            onDismiss = { showBatchSheet = false }
+            initialText = batchSeedText,
+            onDismiss = {
+                showBatchSheet = false
+                batchSeedText = ""
+            }
         )
     }
 

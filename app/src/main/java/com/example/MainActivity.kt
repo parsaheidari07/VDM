@@ -64,7 +64,7 @@ class MainActivity : ComponentActivity() {
         if (clip.itemCount > 0) {
             val text = clip.getItemAt(0).coerceToText(this)?.toString().orEmpty()
             if (text.isNotBlank()) {
-                viewModel.offerClipboardUrl(text)
+                viewModel.offerClipboardText(text)
             }
         }
     }
@@ -74,12 +74,19 @@ class MainActivity : ComponentActivity() {
         when (intent.action) {
             Intent.ACTION_SEND -> {
                 val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
-                if (sharedText.startsWith("magnet:?", ignoreCase = true)) {
-                    incomingMagnet = sharedText
-                } else {
-                    val urlMatch = Regex("https?://\\S+", RegexOption.IGNORE_CASE).find(sharedText)?.value
-                    if (!urlMatch.isNullOrBlank()) {
-                        viewModel.openAddSheetWithDraft(PendingDownloadDraft(url = urlMatch))
+                val extracted = com.example.util.FormatUtils.extractUrlsFromText(sharedText)
+                when {
+                    extracted.size == 1 && extracted.first().startsWith("magnet:?", ignoreCase = true) -> {
+                        incomingMagnet = extracted.first()
+                    }
+                    extracted.size == 1 -> {
+                        viewModel.openAddSheetWithDraft(PendingDownloadDraft(url = extracted.first()))
+                    }
+                    extracted.size > 1 -> {
+                        val httpLinks = extracted.filterNot { it.startsWith("magnet:?", ignoreCase = true) }
+                        if (httpLinks.isNotEmpty()) {
+                            viewModel.enqueueBatchUrls(httpLinks, startImmediately = true, scheduled = false)
+                        }
                     }
                 }
             }

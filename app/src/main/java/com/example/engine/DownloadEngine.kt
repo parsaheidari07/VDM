@@ -385,8 +385,14 @@ class DownloadEngine(
                 activeJobs.remove(id)?.cancel()
                 metricsMap.remove(id)
                 if (deleteFiles) {
-                    repository.getTaskById(id)?.localFilePath?.let { path ->
-                        if (path.isNotBlank()) runCatching { File(path).delete() }
+                    repository.getTaskById(id)?.let { task ->
+                        StorageExporter.deleteDownloadedFiles(
+                            context = context,
+                            localPath = task.localFilePath,
+                            exportedUri = task.exportedUri,
+                            folderName = task.folderName,
+                            fileName = task.fileName
+                        )
                     }
                 }
             }

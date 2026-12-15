@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
+    <external-path name="vdm_public_downloads" path="Download/VDM/" />
     <external-files-path name="vdm_downloads" path="VDM/" />
     <files-path name="vdm_internal" path="VDM/" />
     <cache-path name="vdm_cache" path="." />

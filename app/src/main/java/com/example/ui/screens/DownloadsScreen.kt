@@ -32,8 +32,8 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
@@ -63,6 +63,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -71,10 +72,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.local.DownloadFilterTab
@@ -82,6 +87,7 @@ import com.example.data.local.DownloadStatus
 import com.example.data.local.DownloadTaskEntity
 import com.example.data.local.SortDirection
 import com.example.data.local.SortOption
+import com.example.engine.StorageExporter
 import com.example.engine.TaskLiveTelemetry
 import com.example.ui.PendingDownloadDraft
 import com.example.ui.VdmViewModel
@@ -106,17 +112,33 @@ import com.example.util.FormatUtils
 fun DownloadsScreen(
     viewModel: VdmViewModel,
     onOpenInspector: (Long) -> Unit,
-    onOpenBatchSheet: () -> Unit,
+    onOpenBatchSheet: (String) -> Unit,
     onOpenTorrentSheet: () -> Unit,
     onOpenBrowser: () -> Unit,
     selectedTaskIdForWide: Long? = null
 ) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
     val tasks by viewModel.filteredTasks.collectAsStateWithLifecycle()
     val allTasks by viewModel.allTasks.collectAsStateWithLifecycle()
     val filterState by viewModel.filterState.collectAsStateWithLifecycle()
     val telemetry by viewModel.telemetry.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
-    val clipboardUrl by viewModel.clipboardBannerUrl.collectAsStateWithLifecycle()
+    val clipboardUrls by viewModel.clipboardBannerUrls.collectAsStateWithLifecycle()
+
+    var hasAllFilesAccess by remember { mutableStateOf(StorageExporter.hasAllFilesAccess(context)) }
+    var dismissedStoragePrompt by remember { mutableStateOf(false) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasAllFilesAccess = StorageExporter.hasAllFilesAccess(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     var showSearch by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
@@ -290,7 +312,7 @@ fun DownloadsScreen(
                                 leadingIcon = { Icon(Icons.Outlined.PlaylistAdd, null, tint = PureWhite) },
                                 onClick = {
                                     showOverflowMenu = false
-                                    onOpenBatchSheet()
+                                    onOpenBatchSheet("")
                                 }
                             )
                             DropdownMenuItem(
@@ -402,9 +424,47 @@ fun DownloadsScreen(
                 }
             }
 
-            // Clipboard Auto-Detect Pill
-            AnimatedVisibility(visible = clipboardUrl != null) {
-                clipboardUrl?.let { url ->
+            // All Files Access Permission Banner (MANAGE_EXTERNAL_STORAGE)
+            AnimatedVisibility(visible = !hasAllFilesAccess && !dismissedStoragePrompt) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(SurfaceBase)
+                        .border(1.dp, StrongBorder, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .testTag("all_files_permission_banner"),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Allow All Files Access", style = MaterialTheme.typography.labelMedium, color = PureWhite)
+                        Text(
+                            "Grant permission to save directly to Downloads/VDM and delete files from inside VDM.",
+                            style = MonoMetricSmall,
+                            color = InkSecondary
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        onClick = { StorageExporter.openAllFilesAccessSettings(context) },
+                        colors = ButtonDefaults.buttonColors(containerColor = PureWhite, contentColor = AmoledBlack),
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag("grant_all_files_banner_button")
+                    ) {
+                        Text("Allow", style = MonoMetricSmall)
+                    }
+                    IconButton(onClick = { dismissedStoragePrompt = true }, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Outlined.Close, stringResource(R.string.cd_close), tint = InkMuted, modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+
+            // Clipboard Auto-Detect Pill (Single OR Multi-Link Batch!)
+            AnimatedVisibility(visible = clipboardUrls.isNotEmpty()) {
+                if (clipboardUrls.size == 1) {
+                    val singleUrl = clipboardUrls.first()
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -413,7 +473,7 @@ fun DownloadsScreen(
                             .background(SurfaceBase)
                             .border(1.dp, PureWhite, RoundedCornerShape(12.dp))
                             .clickable {
-                                viewModel.openAddSheetWithDraft(PendingDownloadDraft(url = url))
+                                viewModel.openAddSheetWithDraft(PendingDownloadDraft(url = singleUrl))
                                 viewModel.dismissClipboardBanner()
                             }
                             .padding(horizontal = 12.dp, vertical = 10.dp)
@@ -424,10 +484,75 @@ fun DownloadsScreen(
                         Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Link detected in clipboard", style = MaterialTheme.typography.labelMedium, color = PureWhite)
-                            Text(url, style = MonoMetricSmall, color = InkSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(singleUrl, style = MonoMetricSmall, color = InkSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         IconButton(onClick = { viewModel.dismissClipboardBanner() }, modifier = Modifier.size(36.dp)) {
                             Icon(Icons.Outlined.Close, stringResource(R.string.cd_close), tint = InkSecondary, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                } else if (clipboardUrls.size > 1) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(SurfaceBase)
+                            .border(1.dp, PureWhite, RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .testTag("clipboard_multi_capture_banner")
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Outlined.ContentPaste, null, tint = PureWhite, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "${clipboardUrls.size} separate links detected in clipboard",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = PureWhite
+                                )
+                                Text(
+                                    clipboardUrls.take(2).joinToString(" · ") { FormatUtils.inferFileNameFromUrl(it) },
+                                    style = MonoMetricSmall,
+                                    color = InkSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(onClick = { viewModel.dismissClipboardBanner() }, modifier = Modifier.size(32.dp)) {
+                                Icon(Icons.Outlined.Close, stringResource(R.string.cd_close), tint = InkSecondary, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = { viewModel.enqueueAllClipboardUrls(startImmediately = true) },
+                                colors = ButtonDefaults.buttonColors(containerColor = PureWhite, contentColor = AmoledBlack),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(38.dp)
+                                    .testTag("clipboard_add_all_button")
+                            ) {
+                                Text("Add All (${clipboardUrls.size})", style = MonoMetricSmall)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val joined = clipboardUrls.joinToString("\n")
+                                    viewModel.dismissClipboardBanner()
+                                    onOpenBatchSheet(joined)
+                                },
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = PureWhite),
+                                border = BorderStroke(1.dp, StrongBorder),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier
+                                    .height(38.dp)
+                                    .testTag("clipboard_review_batch_button")
+                            ) {
+                                Text("Review", style = MonoMetricSmall)
+                            }
                         }
                     }
                 }
@@ -546,6 +671,29 @@ fun DownloadsScreen(
                             isSelected = isSelected,
                             isFocused = isWideFocused,
                             onClick = {
+                                if (selectionMode) {
+                                    viewModel.toggleSelectTask(task.id)
+                                } else if (task.status == DownloadStatus.COMPLETED) {
+                                    when (
+                                        StorageExporter.openFileExternally(
+                                            context = context,
+                                            localPath = task.localFilePath,
+                                            exportedUri = task.exportedUri,
+                                            mimeType = task.mimeType,
+                                            displayFileName = task.fileName
+                                        )
+                                    ) {
+                                        StorageExporter.OpenResult.OPENED -> Unit
+                                        StorageExporter.OpenResult.NEEDS_INSTALL_PERMISSION ->
+                                            viewModel.postMessage("Allow 'Install unknown apps' for VDM, then tap again.")
+                                        StorageExporter.OpenResult.FAILED ->
+                                            viewModel.postMessage("Unable to open file or no compatible app found")
+                                    }
+                                } else {
+                                    viewModel.postMessage("Download not finished yet — tap Info for details")
+                                }
+                            },
+                            onInspectClick = {
                                 if (selectionMode) viewModel.toggleSelectTask(task.id)
                                 else onOpenInspector(task.id)
                             },
@@ -680,6 +828,7 @@ private fun MinimalDownloadRow(
     isSelected: Boolean,
     isFocused: Boolean,
     onClick: () -> Unit,
+    onInspectClick: () -> Unit,
     onLongClick: () -> Unit,
     onActionClick: () -> Unit
 ) {
@@ -721,7 +870,7 @@ private fun MinimalDownloadRow(
                 }
             )
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp)
+            .padding(start = 16.dp, end = 8.dp, top = 14.dp, bottom = 14.dp)
             .testTag("download_item_${task.id}"),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -770,39 +919,62 @@ private fun MinimalDownloadRow(
             )
         }
 
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(4.dp))
 
-        // Single primary 48dp Play/Pause/Retry/Done button
+        // Play / Pause / Retry button for non-completed transfers
+        if (task.status != DownloadStatus.COMPLETED) {
+            IconButton(
+                onClick = onActionClick,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("download_toggle_${task.id}")
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .border(
+                            1.dp,
+                            if (task.status == DownloadStatus.DOWNLOADING) PureWhite else HairlineBorder,
+                            CircleShape
+                        )
+                        .background(if (task.status == DownloadStatus.DOWNLOADING) PureWhite else SurfaceLow),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val icon = when (task.status) {
+                        DownloadStatus.DOWNLOADING, DownloadStatus.CONNECTING, DownloadStatus.QUEUED -> Icons.Outlined.Pause
+                        DownloadStatus.FAILED -> Icons.Outlined.Refresh
+                        else -> Icons.Outlined.PlayArrow
+                    }
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = stringResource(R.string.cd_pause_resume),
+                        tint = if (task.status == DownloadStatus.DOWNLOADING) AmoledBlack else PureWhite,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+
+        // Dedicated File Info / Inspector button (48dp touch target)
         IconButton(
-            onClick = {
-                if (task.status == DownloadStatus.COMPLETED) onClick() else onActionClick()
-            },
+            onClick = onInspectClick,
             modifier = Modifier
                 .size(48.dp)
-                .testTag("download_toggle_${task.id}")
+                .testTag("download_info_${task.id}")
         ) {
             Box(
                 modifier = Modifier
                     .size(34.dp)
                     .clip(CircleShape)
-                    .border(
-                        1.dp,
-                        if (task.status == DownloadStatus.DOWNLOADING) PureWhite else HairlineBorder,
-                        CircleShape
-                    )
-                    .background(if (task.status == DownloadStatus.DOWNLOADING) PureWhite else SurfaceLow),
+                    .border(1.dp, HairlineBorder, CircleShape)
+                    .background(SurfaceLow),
                 contentAlignment = Alignment.Center
             ) {
-                val icon = when (task.status) {
-                    DownloadStatus.DOWNLOADING, DownloadStatus.CONNECTING, DownloadStatus.QUEUED -> Icons.Outlined.Pause
-                    DownloadStatus.COMPLETED -> Icons.Outlined.DoneAll
-                    DownloadStatus.FAILED -> Icons.Outlined.Refresh
-                    else -> Icons.Outlined.PlayArrow
-                }
                 Icon(
-                    imageVector = icon,
-                    contentDescription = stringResource(R.string.cd_pause_resume),
-                    tint = if (task.status == DownloadStatus.DOWNLOADING) AmoledBlack else PureWhite,
+                    imageVector = Icons.Outlined.Info,
+                    contentDescription = stringResource(R.string.cd_file_details),
+                    tint = InkSecondary,
                     modifier = Modifier.size(18.dp)
                 )
             }
