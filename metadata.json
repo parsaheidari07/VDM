@@ -1,0 +1,6 @@
+{
+  "name": "VDM",
+  "description": "Pure AMOLED monochrome Android download manager with 16-thread acceleration, built-in tabbed browser, media sniffer, scheduler, smart sorting, and file inspector.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
